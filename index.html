@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Читалка манги</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:#f7f7f5;--fg:#17181c;--line:#d9d9d4;--accent:#c4224a;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:#141519;--fg:#ececf0;--line:#30323a;--accent:#ff6b8b}}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif}
+main{max-width:800px;margin:0 auto;padding-bottom:env(safe-area-inset-bottom)}
+h1{margin:0;padding:24px 16px 12px;font-size:26px}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+.ch{display:flex;justify-content:space-between;gap:12px;width:100%;padding:16px;text-align:left;border-bottom:1px solid var(--line)}
+.ch small{color:var(--accent);white-space:nowrap}
+.bar{position:sticky;top:0;display:flex;justify-content:space-between;padding:8px 16px;background:var(--bg);border-bottom:1px solid var(--line)}
+.page{display:block;width:100%;min-height:70vh}
+.page.ok{min-height:0}
+.bar{z-index:2;gap:8px;align-items:center}
+.rtl{display:flex;direction:rtl;overflow-x:auto;scroll-snap-type:x mandatory;height:calc(100dvh - 56px)}
+.rtl .page{flex:0 0 100%;width:100%;height:100%;min-height:0;object-fit:contain;scroll-snap-align:center;scroll-snap-stop:always}
+.next{display:block;width:100%;padding:24px;color:var(--accent);font-weight:600}
+p{padding:0 16px}
+</style>
+</head>
+<body>
+<main id="app"><p>Загрузка…</p></main>
+<script>
+const tg = window.Telegram?.WebApp;
+tg?.ready(); tg?.expand(); tg?.disableVerticalSwipes?.();
+const app = document.getElementById('app');
+let chapters = [], current = null;
+
+const load = k => { try { return +localStorage.getItem(k) || 0 } catch { return 0 } };
+const save = (k, v) => { try { localStorage.setItem(k, v) } catch {} };
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text) e.textContent = text;
+  return e;
+}
+
+function showList() {
+  current = null;
+  tg?.BackButton?.hide();
+  app.replaceChildren(el('h1', '', 'Главы'));
+  if (!chapters.length) app.append(el('p', '', 'Пока пусто. Добавьте папку с картинками в chapters.'));
+  chapters.forEach((c, i) => {
+    const b = el('button', 'ch');
+    const page = load('p:' + c.name);
+    b.append(el('span', '', c.name),
+      el('small', '', page ? `стр. ${page + 1} из ${c.pages.length}` : `${c.pages.length} стр.`));
+    b.onclick = () => openChapter(i);
+    app.append(b);
+  });
+  scrollTo(0, 0);
+}
+
+let page = 0;
+let rtl = load('rtl') === 1;
+
+function download(path, name) {
+  const url = new URL(path, location.href).href;
+  if (tg?.isVersionAtLeast?.('8.0') && tg.downloadFile) tg.downloadFile({ url, file_name: name });
+  else if (tg?.initData) tg.openLink(url);
+  else { const a = el('a'); a.href = url; a.download = name; a.click(); }
+}
+
+const pagePath = (c, file) => ['chapters', c.name, file].map(encodeURIComponent).join('/');
+
+function button(text, action) {
+  const b = el('button', '', text);
+  b.onclick = action;
+  return b;
+}
+
+function openChapter(i) {
+  const c = chapters[i];
+  current = c;
+  tg?.BackButton?.show();
+  page = Math.max(0, Math.min(load('p:' + c.name), c.pages.length - 1));
+  const bar = el('div', 'bar'), count = el('span');
+  count.id = 'count';
+  bar.append(
+    button('К главам', showList),
+    button(rtl ? 'Лентой' : 'Листать', () => { rtl = !rtl; save('rtl', rtl ? 1 : 0); openChapter(i); }),
+    button('⤓ стр.', () => download(pagePath(c, c.pages[page]), c.pages[page])),
+    button('⤓ глава', () => download(c.zip, c.zip.split('/').pop())),
+    count);
+  const box = el('div', rtl ? 'rtl' : '');
+  const imgs = c.pages.map((file, n) => {
+    const img = el('img', 'page');
+    img.loading = 'lazy';
+    img.alt = 'Страница ' + (n + 1);
+    img.onload = () => img.classList.add('ok');
+    img.src = pagePath(c, file);
+    box.append(img);
+    return img;
+  });
+  box.onscroll = () => { if (rtl) track(); };
+  app.replaceChildren(bar, box);
+  if (chapters[i + 1]) app.append(Object.assign(button('Следующая глава', () => openChapter(i + 1)), { className: 'next' }));
+  count.textContent = `${page + 1} / ${c.pages.length}`;
+  scrollTo(0, 0);
+  if (page) imgs[page].scrollIntoView({ block: 'start', inline: 'center' });
+}
+
+function track() {
+  if (!current) return;
+  document.querySelectorAll('.page').forEach((img, i) => {
+    const r = img.getBoundingClientRect();
+    if (rtl ? r.left < innerWidth / 2 && r.right > innerWidth / 2 : r.top < innerHeight / 2) page = i;
+  });
+  document.getElementById('count').textContent = `${page + 1} / ${current.pages.length}`;
+  save('p:' + current.name, page);
+}
+addEventListener('scroll', () => { if (!rtl) track(); }, { passive: true });
+
+tg?.BackButton?.onClick(showList);
+
+fetch('chapters.json', { cache: 'no-store' })
+  .then(r => r.json())
+  .then(data => {
+    chapters = data;
+    showList();
+    const want = tg?.initDataUnsafe?.start_param;
+    const i = chapters.findIndex(c => c.name.match(/\d+/)?.[0] === want);
+    if (i >= 0) openChapter(i);
+  })
+  .catch(() => app.replaceChildren(el('p', '', 'Не удалось загрузить список глав. Проверьте, что в Render указана команда node build.js.')));
+</script>
+</body>
+</html>
